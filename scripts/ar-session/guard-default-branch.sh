@@ -97,8 +97,16 @@ set +f
 
 # --- Branch facts -----------------------------------------------------------
 # Follow a `cd` or `git -C` in the command so the branch is read where git runs.
+# Without one, git runs in the shell's working directory: the payload's `cwd`, NOT
+# this hook's own $PWD. Claude Code starts hooks in the project directory, and it
+# drops a leading `cd <dir> &&` when <dir> is already the shell's cwd, so in a git
+# worktree $PWD is the main checkout (often on the default branch) while the
+# command runs in the worktree on its feature branch.
 tdir=$(printf '%s\n' "$cmd" | sed -nE 's/.*(^|[;&|])[[:space:]]*(cd|git[[:space:]]+-C)[[:space:]]+([^[:space:];&|]+).*/\3/p' | head -1)
-[ -z "$tdir" ] && tdir="$PWD"
+if [ -z "$tdir" ]; then
+  tdir=$(printf '%s' "$payload" | jq -r '.cwd // empty' 2>/dev/null)
+  [ -n "$tdir" ] && [ -d "$tdir" ] || tdir="$PWD"
+fi
 branch=$(git -C "$tdir" branch --show-current 2>/dev/null)
 defbr=$(git -C "$tdir" symbolic-ref --short -q refs/remotes/origin/HEAD 2>/dev/null | sed 's@^origin/@@')
 
@@ -212,8 +220,10 @@ fi
 
 # --- 9. commit / push landing on the default branch -------------------------
 if printf '%s\n' "$cmd" | grep -Eq "${G}(commit|push)([^[:alnum:]_-]|$)"; then
-  tgt=$(git -C "$tdir" rev-parse --show-toplevel 2>/dev/null)
-  code=$(git -C "${CLAUDE_PROJECT_DIR:-$PWD}" rev-parse --show-toplevel 2>/dev/null)
+  # Same repository = same git common dir, so every worktree of the code repo is
+  # covered, not only the checkout the session started in.
+  tgt=$(git -C "$tdir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  code=$(git -C "${CLAUDE_PROJECT_DIR:-$PWD}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
 
   # A checkout/switch earlier in the SAME command decides the branch the commit
   # lands on, so resolve its target rather than trusting the current branch.
