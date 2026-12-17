@@ -119,6 +119,36 @@ check allow  'commit on a feature branch'             main feature 'git commit -
 check allow  'push a feature branch'                  main feature 'git push origin feature'
 check allow  'checkout -b then commit, one command'   main feature 'git checkout -b other && git commit -m "x"'
 
+echo "== 9b. a git worktree: the hook runs in the main checkout, the command in the worktree =="
+# Claude Code starts the hook in the project directory and drops a leading
+# `cd <cwd> &&`, so the guard must read the branch where the payload's cwd says
+# git runs, and treat every worktree of the code repo as the code repo.
+# wtcheck <expect> <description> <main-checkout-branch> <worktree-branch> <command>
+wtcheck() {
+  local expect="$1" desc="$2" mainb="$3" wtb="$4" command="$5" repo wt rc out
+  repo=$(mkrepo main "$mainb")
+  wt=$(mktemp -d); rmdir "$wt"
+  if git -C "$repo" show-ref -q --verify "refs/heads/$wtb"; then git -C "$repo" worktree add -q "$wt" "$wtb"
+  else git -C "$repo" worktree add -q -b "$wtb" "$wt"; fi
+  out=$(cd "$repo" && printf '%s' "$(jq -n --arg c "$command" --arg d "$wt" \
+        '{session_id:"s",cwd:$d,hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$c}}')" \
+        | CLAUDE_PROJECT_DIR="$repo" bash "$GUARD" 2>&1)
+  rc=$?
+  git -C "$repo" worktree remove --force "$wt" 2>/dev/null; rm -rf "$repo" "$wt"
+  if [ "$expect" = refuse ] && [ "$rc" -eq 2 ]; then
+    pass=$((pass+1)); printf '  ok    refuse  %s\n' "$desc"
+  elif [ "$expect" = allow ] && [ "$rc" -eq 0 ]; then
+    pass=$((pass+1)); printf '  ok    allow   %s\n' "$desc"
+  else
+    fail=$((fail+1))
+    printf 'FAIL  expected %s, got exit %s: %s\n      cmd: %s\n      out: %s\n' "$expect" "$rc" "$desc" "$command" "$out"
+  fi
+}
+wtcheck allow  'commit in a feature worktree, main checkout on main'  main feature 'git commit -m "x"'
+wtcheck allow  'push from a feature worktree, main checkout on main'  main feature 'git push -u origin feature'
+wtcheck refuse 'commit in a worktree that is on main'                 feature main 'git commit -m "x"'
+wtcheck refuse 'push HEAD:main from a feature worktree'               main feature 'git push origin HEAD:main'
+
 echo "== non-git commands are never blocked =="
 check allow  'ls'                                     main main    'ls -la'
 check allow  'a path containing the word git'         main main    'ls ~/digit/legit'
